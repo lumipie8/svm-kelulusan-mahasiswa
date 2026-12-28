@@ -1,0 +1,562 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+
+:root {
+    --canvas: #F6F8FB;
+    --surface: #FFFFFF;
+    --subtle: #F8FAFC;
+    --border: #E2E8F0;
+    --text-primary: #0F172A;
+    --text-secondary: #475569;
+    --text-muted: #64748B;
+    --navy: #1E3A5F;
+    --navy-hover: #162C49;
+    --navy-soft: #EEF2F7;
+    --lulus: #059669;
+    --lulus-bg: #ECFDF5;
+    --lulus-border: #A7F3D0;
+    --tidak: #DC2626;
+    --tidak-bg: #FEF2F2;
+    --tidak-border: #FECACA;
+    --warn: #D97706;
+    --warn-bg: #FFFBEB;
+    --warn-border: #FDE68A;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+html, body, [class*="css"] {
+    font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+    color: var(--text-primary);
+}
+
+.stApp {
+    background-color: var(--canvas);
+}
+
+section[data-testid="stMain"] {
+    width: 100%;
+    margin-left: 0 !important;
+    padding-left: 0 !important;
+}
+
+.block-container,
+[data-testid="stMainBlockContainer"] {
+    width: 100% !important;
+    max-width: 1240px !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+    padding-top: 1.5rem !important;
+    padding-bottom: 1.75rem !important;
+    padding-left: 2rem !important;
+    padding-right: 2rem !important;
+}
+
+/* Sembunyikan tombol Deploy & dekorasi header tanpa menghilangkan tombol sidebar */
+#MainMenu, footer, [data-testid="stDecoration"], [data-testid="stStatusWidget"] {
+    display: none !important;
+}
+[data-testid="stAppDeployButton"] {
+    display: none !important;
+}
+header[data-testid="stHeader"] {
+    background: transparent !important;
+    height: 2.6rem !important;
+}
+
+/* Sidebar kiri custom */
+section[data-testid="stSidebar"] {
+    background-color: var(--surface) !important;
+    border-right: 1px solid var(--border);
+}
+
+section[data-testid="stSidebar"][aria-expanded="true"] {
+    width: 252px !important;
+    min-width: 252px !important;
+    max-width: 252px !important;
+}
+
+section[data-testid="stSidebar"][aria-expanded="false"] {
+    width: 0 !important;
+    min-width: 0 !important;
+    max-width: 0 !important;
+    margin-left: 0 !important;
+    border-right: none !important;
+    overflow: hidden !important;
+    transform: translateX(-100%);
+}
+
+section[data-testid="stSidebar"] > div:first-child {
+    padding-top: 0 !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+}
+
+section[data-testid="stSidebar"] [data-testid="stSidebarHeader"] {
+    min-height: 0 !important;
+    padding: 0.45rem 0.75rem 0.25rem !important;
+    margin-bottom: 0 !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stSidebarContent"],
+section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {
+    padding-top: 0.25rem !important;
+    padding-left: 0.9rem !important;
+    padding-right: 0.9rem !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+    gap: 0.35rem !important;
+}
+
+.brand-block {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 2px 6px 12px 6px;
+    margin-bottom: 0.85rem;
+    border-bottom: 1px solid var(--border);
+}
+
+.brand-mark {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--navy);
+    color: #FFFFFF;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.brand-title {
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    line-height: 1.2;
+}
+
+.brand-sub {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    font-weight: 500;
+    margin-top: 2px;
+}
+
+.nav-section-label {
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    padding: 0 8px;
+    margin-top: 0.1rem;
+    margin-bottom: 0.3rem;
+}
+
+/* Tombol navigasi sidebar */
+section[data-testid="stSidebar"] div.stButton > button {
+    width: 100%;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    border-radius: 10px !important;
+    padding: 0.55rem 0.85rem !important;
+    font-size: 0.9rem !important;
+    font-weight: 500 !important;
+    color: var(--text-secondary) !important;
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    box-shadow: none !important;
+    margin-bottom: 0 !important;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+section[data-testid="stSidebar"] div.stButton > button:hover {
+    background-color: var(--subtle) !important;
+    color: var(--text-primary) !important;
+}
+
+section[data-testid="stSidebar"] div.stButton > button[kind="primary"] {
+    background-color: var(--navy-soft) !important;
+    color: var(--navy) !important;
+    font-weight: 600 !important;
+    border-left: 3px solid var(--navy) !important;
+    border-radius: 6px 10px 10px 6px !important;
+}
+
+.sidebar-footer {
+    margin-top: 0.75rem;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+}
+
+.sidebar-status-card {
+    background: var(--subtle);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 13px;
+}
+
+.sidebar-status-title {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--lulus);
+    display: inline-block;
+}
+
+.sidebar-status-meta {
+    font-size: 0.73rem;
+    color: var(--text-muted);
+    margin-top: 4px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Header halaman */
+.page-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 1.15rem;
+    flex-wrap: wrap;
+}
+
+.page-title {
+    font-size: 1.58rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    line-height: 1.28;
+    margin: 0;
+    letter-spacing: -0.02em;
+}
+
+.page-subtitle {
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+    margin: 4px 0 0 0;
+    line-height: 1.45;
+}
+
+.header-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--navy);
+    font-size: 0.78rem;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 999px;
+    white-space: nowrap;
+    box-shadow: var(--shadow-sm);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Surface / Card menggunakan st.container(border=True) */
+div[data-testid="stVerticalBlockBorderWrapper"] {
+    background-color: var(--surface) !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 14px !important;
+    padding: 20px 22px !important;
+    box-shadow: var(--shadow-sm) !important;
+}
+
+.card-title {
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin: 0 0 2px 0;
+}
+
+.card-sub {
+    font-size: 0.79rem;
+    color: var(--text-muted);
+    margin: 0 0 12px 0;
+}
+
+/* KPI Cards kustom (tanpa truncation ...) */
+.kpi-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px 20px;
+    box-shadow: var(--shadow-sm);
+    height: 100%;
+}
+
+.kpi-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 8px;
+}
+
+.kpi-value {
+    font-size: 1.72rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+}
+
+.kpi-value.lulus { color: var(--lulus); }
+.kpi-value.tidak { color: var(--tidak); }
+.kpi-value.warn { color: var(--warn); }
+.kpi-value.navy { color: var(--navy); }
+
+.kpi-sub {
+    font-size: 0.77rem;
+    color: var(--text-secondary);
+    margin-top: 6px;
+    font-variant-numeric: tabular-nums;
+}
+
+.kpi-mini-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-top: 12px;
+}
+
+.kpi-mini {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px 16px;
+    box-shadow: var(--shadow-sm);
+}
+
+.kpi-mini-label {
+    font-size: 0.73rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+}
+
+.kpi-mini-value {
+    font-size: 1.24rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.kpi-mini-sub {
+    font-size: 0.73rem;
+    color: var(--text-secondary);
+    margin-top: 3px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Ringkasan Model List */
+.spec-list {
+    margin: 8px 0 16px 0;
+}
+
+.spec-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 9px 0;
+    border-bottom: 1px solid #F1F5F9;
+    font-size: 0.85rem;
+    gap: 10px;
+}
+
+.spec-row:last-child {
+    border-bottom: none;
+}
+
+.spec-key {
+    color: var(--text-secondary);
+    font-weight: 500;
+}
+
+.spec-val {
+    color: var(--text-primary);
+    font-weight: 600;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Prediction Result Card */
+.result-card {
+    border-radius: 14px;
+    padding: 18px 20px;
+    margin-top: 12px;
+    box-shadow: var(--shadow-sm);
+}
+
+.result-card.lulus {
+    background: var(--lulus-bg);
+    border: 1.5px solid var(--lulus-border);
+}
+
+.result-card.tidak {
+    background: var(--tidak-bg);
+    border: 1.5px solid var(--tidak-border);
+}
+
+.result-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.result-kicker {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+}
+
+.result-badge {
+    font-size: 0.76rem;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    color: var(--text-primary);
+}
+
+.result-status {
+    font-size: 1.6rem;
+    font-weight: 700;
+    line-height: 1.2;
+    margin-top: 6px;
+    letter-spacing: -0.02em;
+}
+
+.result-status.lulus { color: var(--lulus); }
+.result-status.tidak { color: var(--tidak); }
+
+.result-margin-note {
+    margin-top: 10px;
+    padding: 8px 11px;
+    border-radius: 9px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.result-margin-note.inside {
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
+    color: #92400E;
+}
+
+.result-margin-note.outside {
+    background: rgba(255, 255, 255, 0.75);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    color: var(--text-secondary);
+}
+
+.scenario-label {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin: 10px 0 6px 0;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+/* Tombol utama di area konten */
+section.main div.stButton > button[kind="primary"],
+div[data-testid="stAppViewBlockContainer"] div.stButton > button[kind="primary"] {
+    background-color: var(--navy) !important;
+    border-color: var(--navy) !important;
+    color: #FFFFFF !important;
+    font-weight: 600 !important;
+    border-radius: 10px !important;
+}
+
+section.main div.stButton > button[kind="primary"]:hover,
+div[data-testid="stAppViewBlockContainer"] div.stButton > button[kind="primary"]:hover {
+    background-color: var(--navy-hover) !important;
+    border-color: var(--navy-hover) !important;
+}
+
+section.main div.stButton > button[kind="secondary"],
+div[data-testid="stAppViewBlockContainer"] div.stButton > button[kind="secondary"] {
+    background-color: var(--subtle) !important;
+    border: 1px solid var(--border) !important;
+    color: var(--text-primary) !important;
+    font-weight: 500 !important;
+    font-size: 0.82rem !important;
+    border-radius: 9px !important;
+    padding: 0.42rem 0.55rem !important;
+}
+
+section.main div.stButton > button[kind="secondary"]:hover,
+div[data-testid="stAppViewBlockContainer"] div.stButton > button[kind="secondary"]:hover {
+    background-color: var(--navy-soft) !important;
+    border-color: var(--navy) !important;
+    color: var(--navy) !important;
+}
+
+/* Konsep SVM 4 blok mini */
+.concept-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+    margin-top: 8px;
+}
+
+.concept-item {
+    background: var(--subtle);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--navy);
+    border-radius: 10px;
+    padding: 12px 14px;
+}
+
+.concept-title {
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--navy);
+    margin-bottom: 3px;
+}
+
+.concept-desc {
+    font-size: 0.81rem;
+    color: var(--text-secondary);
+    line-height: 1.45;
+    margin: 0;
+}
+
+/* Tabular numbers untuk tabel */
+[data-testid="stDataFrame"] {
+    font-variant-numeric: tabular-nums;
+}
+
+.row-count-pill {
+    display: inline-block;
+    background: var(--navy-soft);
+    color: var(--navy);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    margin-top: 26px;
+}
