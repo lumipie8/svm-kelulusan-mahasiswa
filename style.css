@@ -214,13 +214,71 @@ section[data-testid="stSidebar"] div.stButton > button[kind="primary"] {
     border-radius: 999px;
     background: var(--lulus);
     display: inline-block;
+    flex-shrink: 0;
+}
+
+.status-dot.upload {
+    background: var(--warn);
 }
 
 .sidebar-status-meta {
-    font-size: 0.73rem;
+    font-size: 0.72rem;
     color: var(--text-muted);
-    margin-top: 4px;
+    margin-top: 3px;
     font-variant-numeric: tabular-nums;
+    word-break: break-word;
+}
+
+.dataset-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 15px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    margin-bottom: 14px;
+    font-size: 0.84rem;
+    color: var(--text-primary);
+    box-shadow: var(--shadow-sm);
+    flex-wrap: wrap;
+}
+
+.dataset-banner.upload {
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+    color: #92400E;
+}
+
+.math-box {
+    margin-top: 8px;
+    background: var(--subtle);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 0.79rem;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
+}
+
+.math-box strong {
+    color: var(--text-primary);
+}
+
+.page-info {
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    padding-top: 8px;
+    text-align: center;
+}
+
+.header-pill.upload {
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+    color: #92400E;
 }
 
 /* Header halaman */

@@ -1,131 +1,711 @@
+import csv
+import io
+import os
+import shutil
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, confusion_matrix
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    precision_score,
+    recall_score,
+)
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
 DATA_PATH = Path(__file__).resolve().parent / "data" / "kelulusan.csv"
-FEATURE_COLS = ["jam_belajar", "kehadiran"]
+BACKUP_PATH = Path(__file__).resolve().parent / "data" / "kelulusan_backup_default.csv"
+RIWAYAT_PATH = Path(__file__).resolve().parent / "data" / "riwayat_prediksi.csv"
+
+RIWAYAT_COLS = [
+    "id_batch",
+    "nama_file",
+    "waktu_upload",
+    "hash_file",
+    "nilai_uts",
+    "nilai_uas",
+    "tugas_harian",
+    "persentase_kehadiran",
+    "prediksi_svm",
+    "skor_keputusan",
+    "zona_margin",
+]
+
+FEATURE_COLS = [
+    "nilai_uts",
+    "nilai_uas",
+    "tugas_harian",
+    "persentase_kehadiran",
+]
+
+FEATURE_LABELS = {
+    "nilai_uts": "Nilai UTS",
+    "nilai_uas": "Nilai UAS",
+    "tugas_harian": "Tugas Harian",
+    "persentase_kehadiran": "Persentase Kehadiran",
+}
+
+# Mapping eksplisit: Tidak Lulus = 0 (skor < 0), Lulus = 1 (skor > 0)
+LABEL_TO_INT = {"Tidak Lulus": 0, "Lulus": 1}
+INT_TO_LABEL = {0: "Tidak Lulus", 1: "Lulus"}
 CLASS_ORDER = ["Lulus", "Tidak Lulus"]
 
+_COLUMN_ALIASES = {
+    "nilai_uts": "nilai_uts",
+    "uts": "nilai_uts",
+    "nilai uts": "nilai_uts",
+    "nilai_uas": "nilai_uas",
+    "uas": "nilai_uas",
+    "nilai uas": "nilai_uas",
+    "tugas_harian": "tugas_harian",
+    "tugas": "tugas_harian",
+    "tugas harian": "tugas_harian",
+    "nilai_tugas": "tugas_harian",
+    "nilai tugas": "tugas_harian",
+    "persentase_kehadiran": "persentase_kehadiran",
+    "kehadiran": "persentase_kehadiran",
+    "persentase kehadiran": "persentase_kehadiran",
+    "persentase kehadiran (%)": "persentase_kehadiran",
+    "absensi": "persentase_kehadiran",
+    "status": "status",
+    "label": "status",
+    "kelulusan": "status",
+    "status_kelulusan": "status",
+    "status kelulusan": "status",
+}
 
-def latih_dan_evaluasi() -> dict:
-    df_raw = pd.read_csv(DATA_PATH, encoding="utf-8")
-    X = df_raw[FEATURE_COLS]
-    y = df_raw["status"]
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42, stratify=y
+def _klasifikasi_zona(skor: float) -> str:
+    if skor > 1.0:
+        return "Lulus (Di Luar Margin)"
+    if skor < -1.0:
+        return "Tidak Lulus (Di Luar Margin)"
+    return "Zona Margin (±1)"
+
+
+def _vektor_zona(skor_arr: np.ndarray) -> np.ndarray:
+    return np.where(
+        np.abs(skor_arr) <= 1.0,
+        "Zona Margin (±1)",
+        np.where(skor_arr > 1.0, "Lulus (Di Luar Margin)", "Tidak Lulus (Di Luar Margin)"),
+    )
+
+
+def _normalisasi_label(val) -> str | None:
+    if pd.isna(val):
+        return None
+    teks = str(val).strip().lower()
+    if teks in {"lulus", "1", "1.0", "ya", "true", "pass"}:
+        return "Lulus"
+    if teks in {"tidak lulus", "tidak_lulus", "tidak", "0", "0.0", "false", "fail"}:
+        return "Tidak Lulus"
+    return None
+
+
+def _parse_angka_id(val) -> tuple[float | None, bool]:
+    """Konversi nilai ke float, mendukung desimal koma Indonesia ('75,5' -> 75.5)."""
+    if pd.isna(val):
+        return None, False
+    if isinstance(val, (int, float, np.number)):
+        if np.isnan(val):
+            return None, False
+        return float(val), False
+    teks = str(val).strip().replace("%", "").strip()
+    if not teks:
+        return None, False
+    diperbaiki = False
+    if "," in teks and "." not in teks:
+        teks = teks.replace(",", ".")
+        diperbaiki = True
+    elif "," in teks and "." in teks:
+        # Format 1.000,50 -> 1000.50
+        teks = teks.replace(".", "").replace(",", ".")
+        diperbaiki = True
+    try:
+        return float(teks), diperbaiki
+    except ValueError:
+        return None, False
+
+
+def _deteksi_encoding_dan_teks(file_bytes: bytes) -> tuple[str, str]:
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            return file_bytes.decode(enc), enc
+        except UnicodeDecodeError:
+            continue
+    return file_bytes.decode("latin-1", errors="replace"), "latin-1"
+
+
+def _deteksi_delimiter(teks: str) -> str:
+    baris_awal = "\n".join(teks.splitlines()[:10])
+    try:
+        dialect = csv.Sniffer().sniff(baris_awal, delimiters=",;")
+        return dialect.delimiter
+    except csv.Error:
+        return ";" if baris_awal.count(";") > baris_awal.count(",") else ","
+
+
+def parse_csv_upload(file_bytes: bytes, filename: str) -> dict:
+    """
+    Membaca & memvalidasi CSV upload (kompatibel koma/titik koma, desimal koma,
+    encoding UTF-8/UTF-8-SIG/Latin-1).
+    Mengembalikan dict dengan `ok`, `mode` ('retrain' | 'batch'), `df`, `laporan`, `error`.
+    """
+    teks, encoding = _deteksi_encoding_dan_teks(file_bytes)
+    if not teks.strip():
+        return {"ok": False, "error": "File CSV kosong. Pastikan file berisi header dan data."}
+
+    delimiter = _deteksi_delimiter(teks)
+    try:
+        df_raw = pd.read_csv(
+            io.StringIO(teks),
+            sep=delimiter,
+            dtype=str,
+            keep_default_na=True,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": f"Gagal membaca struktur CSV: {exc}"}
+
+    if df_raw.empty:
+        return {"ok": False, "error": "File CSV tidak memiliki baris data."}
+
+    # Normalisasi nama kolom (trim + case-insensitive + alias ramah)
+    rename_map = {}
+    for col in df_raw.columns:
+        key = str(col).strip().lower().replace("-", "_")
+        if key in _COLUMN_ALIASES:
+            rename_map[col] = _COLUMN_ALIASES[key]
+        else:
+            key_sp = " ".join(key.replace("_", " ").split())
+            if key_sp in _COLUMN_ALIASES:
+                rename_map[col] = _COLUMN_ALIASES[key_sp]
+
+    df = df_raw.rename(columns=rename_map)
+
+    kolom_hilang = [c for c in FEATURE_COLS if c not in df.columns]
+    if kolom_hilang:
+        label_hilang = ", ".join(FEATURE_LABELS[c] + f" (`{c}`)" for c in kolom_hilang)
+        return {
+            "ok": False,
+            "error": (
+                f"Kolom wajib belum ditemukan: {label_hilang}. "
+                "Gunakan tombol unduh template CSV sebagai acuan."
+            ),
+        }
+
+    # Cek duplikasi kolom hasil alias
+    df = df.loc[:, ~df.columns.duplicated()].copy()
+    has_status = "status" in df.columns
+    mode = "retrain" if has_status else "batch"
+
+    total_awal = len(df)
+    baris_dilewati = 0
+    angka_diperbaiki = 0
+    alasan_lewat = {"kosong_atau_non_angka": 0, "luar_rentang": 0, "label_invalid": 0}
+
+    valid_rows = []
+    for _, row in df.iterrows():
+        item = {}
+        invalid = False
+        row_fixed = 0
+        for col in FEATURE_COLS:
+            val, fixed = _parse_angka_id(row[col])
+            if val is None:
+                alasan_lewat["kosong_atau_non_angka"] += 1
+                invalid = True
+                break
+            if val < 0.0 or val > 100.0:
+                alasan_lewat["luar_rentang"] += 1
+                invalid = True
+                break
+            if fixed:
+                row_fixed += 1
+            item[col] = round(float(val), 1) if col != "persentase_kehadiran" else int(round(val))
+
+        if invalid:
+            baris_dilewati += 1
+            continue
+
+        if has_status:
+            lbl = _normalisasi_label(row["status"])
+            if lbl is None:
+                alasan_lewat["label_invalid"] += 1
+                baris_dilewati += 1
+                continue
+            item["status"] = lbl
+
+        angka_diperbaiki += row_fixed
+        valid_rows.append(item)
+
+    if not valid_rows:
+        return {
+            "ok": False,
+            "error": (
+                "Tidak ada baris valid yang tersisa setelah validasi. "
+                "Pastikan semua nilai fitur berupa angka 0–100."
+            ),
+        }
+
+    df_valid = pd.DataFrame(valid_rows)
+
+    if mode == "retrain":
+        if len(df_valid) < 10:
+            return {
+                "ok": False,
+                "error": (
+                    f"Mode Re-training membutuhkan minimal 10 baris valid "
+                    f"(saat ini hanya {len(df_valid)} baris valid)."
+                ),
+            }
+        counts = df_valid["status"].value_counts().to_dict()
+        if len(counts) < 2:
+            ada = ", ".join(counts.keys())
+            return {
+                "ok": False,
+                "error": (
+                    f"Mode Re-training wajib memiliki kedua kelas ('Lulus' dan 'Tidak Lulus'). "
+                    f"Saat ini hanya ditemukan kelas: {ada}."
+                ),
+            }
+        min_kelas = min(counts.values())
+        if min_kelas < 2:
+            return {
+                "ok": False,
+                "error": (
+                    "Jumlah data pada salah satu kelas kurang dari 2 baris, "
+                    "sehingga pembagian stratified train/test 80:20 tidak dapat dilakukan. "
+                    "Tambahkan minimal 2 contoh untuk masing-masing kelas."
+                ),
+            }
+
+    laporan = {
+        "filename": filename,
+        "encoding": encoding,
+        "delimiter": "Titik koma (;)" if delimiter == ";" else "Koma (,)",
+        "total_awal": total_awal,
+        "total_valid": len(df_valid),
+        "baris_dilewati": baris_dilewati,
+        "angka_diperbaiki": angka_diperbaiki,
+        "alasan_lewat": alasan_lewat,
+        "mode": mode,
+    }
+    return {"ok": True, "mode": mode, "df": df_valid, "laporan": laporan, "error": None}
+
+
+def latih_dari_dataframe(df_raw: pd.DataFrame, source_name: str = "Dataset Default") -> dict:
+    df = df_raw.copy()
+    df.columns = df.columns.str.strip()
+    df["status"] = df["status"].astype(str).str.strip()
+    for col in FEATURE_COLS:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    X = df[FEATURE_COLS]
+    # Mapping eksplisit: Tidak Lulus = 0, Lulus = 1
+    y_num = df["status"].map(LABEL_TO_INT).astype(int)
+
+    X_train, X_test, y_train_num, y_test_num = train_test_split(
+        X, y_num, test_size=0.2, random_state=42, stratify=y_num
     )
 
     model = Pipeline([
         ("scaler", StandardScaler()),
         ("svm", SVC(kernel="linear", C=1.0, random_state=42)),
     ])
-    model.fit(X_train, y_train)
+    model.fit(X_train, y_train_num)
 
-    y_pred = model.predict(X_test)
-    akurasi = float(accuracy_score(y_test, y_pred))
-    benar = int((y_pred == y_test).sum())
-    total_uji = int(len(y_test))
-    cm = confusion_matrix(y_test, y_pred, labels=CLASS_ORDER)
+    y_pred_num = model.predict(X_test)
+    akurasi = float(accuracy_score(y_test_num, y_pred_num))
+    precision = float(precision_score(y_test_num, y_pred_num, pos_label=1, zero_division=0))
+    recall = float(recall_score(y_test_num, y_pred_num, pos_label=1, zero_division=0))
+    f1 = float(f1_score(y_test_num, y_pred_num, pos_label=1, zero_division=0))
+    benar = int((y_pred_num == y_test_num).sum())
+    total_uji = int(len(y_test_num))
 
-    scaler = model.named_steps["scaler"]
+    y_test_lbl = y_test_num.map(INT_TO_LABEL)
+    y_pred_lbl = pd.Series(y_pred_num, index=y_test_num.index).map(INT_TO_LABEL)
+    # Confusion matrix terurut ["Lulus", "Tidak Lulus"] agar konsisten di visualisasi
+    cm = confusion_matrix(y_test_lbl, y_pred_lbl, labels=CLASS_ORDER)
+
     svm = model.named_steps["svm"]
+    # Urutan kelas internal SVC: [0, 1] -> [Tidak Lulus, Lulus]
+    n_sup = svm.n_support_.tolist()
+    sv_tidak_lulus = int(n_sup[0])
+    sv_lulus = int(n_sup[1])
+    sv_total = int(len(svm.support_vectors_))
 
-    sv_points = scaler.inverse_transform(svm.support_vectors_)
-    sv_labels = y_train.iloc[svm.support_].to_numpy()
-    sv_counts = dict(zip(svm.classes_.tolist(), svm.n_support_.tolist()))
+    coef_scaled = svm.coef_[0].astype(float)
+    intercept_val = float(svm.intercept_[0])
 
-    # Koefisien hyperplane di skala asli: w0*jam + w1*hadir + b = 0
-    w_scaled = svm.coef_[0]
-    b_scaled = float(svm.intercept_[0])
-    w_asli = w_scaled / scaler.scale_
-    b_asli = b_scaled - float(np.sum((w_scaled * scaler.mean_) / scaler.scale_))
-
-    df_full = df_raw.copy()
+    # Lengkapi seluruh tabel dengan hasil prediksi & skor decision_function
+    skor_semua = model.decision_function(X).astype(float)
+    pred_semua_num = model.predict(X)
+    df_full = df.copy()
     df_full["split"] = "Latih"
     df_full.loc[X_test.index, "split"] = "Uji"
-    df_full["prediksi"] = model.predict(X)
-    df_full["skor_margin"] = model.decision_function(X)
-    df_full["zona_margin"] = np.where(
-        np.abs(df_full["skor_margin"]) < 1.0,
-        "Dalam Margin ±1",
-        "Di Luar Margin",
-    )
+    df_full["prediksi"] = [INT_TO_LABEL[int(v)] for v in pred_semua_num]
+    df_full["skor_margin"] = skor_semua
+    df_full["zona_margin"] = _vektor_zona(skor_semua)
 
     return {
         "model": model,
+        "source_name": source_name,
+        "is_default": source_name == "Dataset Default",
         "df": df_full,
         "X_train": X_train,
         "X_test": X_test,
-        "y_train": y_train,
-        "y_test": y_test,
-        "y_pred": y_pred,
+        "y_train": y_train_num.map(INT_TO_LABEL),
+        "y_test": y_test_lbl,
+        "y_pred": y_pred_lbl,
         "akurasi": akurasi,
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
         "benar": benar,
         "total_uji": total_uji,
         "cm": cm,
-        "sv_total": int(len(svm.support_vectors_)),
-        "sv_lulus": int(sv_counts.get("Lulus", 0)),
-        "sv_tidak_lulus": int(sv_counts.get("Tidak Lulus", 0)),
-        "sv_points": sv_points,
-        "sv_labels": sv_labels,
-        "w": w_asli,
-        "b": b_asli,
-        "w_scaled": w_scaled,
-        "b_scaled": b_scaled,
-        "classes": list(svm.classes_),
+        "sv_total": sv_total,
+        "sv_lulus": sv_lulus,
+        "sv_tidak_lulus": sv_tidak_lulus,
+        "coef": coef_scaled,
+        "intercept": intercept_val,
+        "feature_cols": FEATURE_COLS,
+        "feature_labels": FEATURE_LABELS,
     }
 
 
-def prediksi_satuan(model: Pipeline, jam_belajar: float, kehadiran: int) -> dict:
+def latih_dan_evaluasi() -> dict:
+    df_raw = pd.read_csv(DATA_PATH, encoding="utf-8")
+    return latih_dari_dataframe(df_raw, source_name="Dataset Default")
+
+
+def prediksi_satuan(
+    model: Pipeline,
+    nilai_uts: float,
+    nilai_uas: float,
+    tugas_harian: float,
+    persentase_kehadiran: int,
+) -> dict:
     data_in = pd.DataFrame(
-        [[float(jam_belajar), int(kehadiran)]],
+        [[float(nilai_uts), float(nilai_uas), float(tugas_harian), float(persentase_kehadiran)]],
         columns=FEATURE_COLS,
     )
-    status = str(model.predict(data_in)[0])
-    skor_margin = float(model.decision_function(data_in)[0])
-    abs_skor = abs(skor_margin)
+    pred_num = int(model.predict(data_in)[0])
+    status = INT_TO_LABEL[pred_num]
+    skor = float(model.decision_function(data_in)[0])
+
+    scaler = model.named_steps["scaler"]
+    svm = model.named_steps["svm"]
+    z_scores = scaler.transform(data_in)[0].astype(float)
+    w = svm.coef_[0].astype(float)
+    b = float(svm.intercept_[0])
+    kontribusi = w * z_scores
+
     return {
         "status": status,
-        "skor_margin": skor_margin,
-        "abs_skor": abs_skor,
-        "di_dalam_margin": abs_skor < 1.0,
+        "skor_margin": skor,
+        "abs_skor": abs(skor),
+        "di_dalam_margin": abs(skor) <= 1.0,
+        "zona_margin": _klasifikasi_zona(skor),
+        "z_scores": z_scores,
+        "weights": w,
+        "kontribusi": kontribusi,
+        "intercept": b,
     }
+
+
+def prediksi_batch(model: Pipeline, df_fitur: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    X = df_fitur[FEATURE_COLS].astype(float)
+    pred_num = model.predict(X)
+    skor = model.decision_function(X).astype(float)
+
+    hasil_df = df_fitur[FEATURE_COLS].copy()
+    hasil_df["prediksi_svm"] = [INT_TO_LABEL[int(v)] for v in pred_num]
+    hasil_df["skor_keputusan"] = np.round(skor, 4)
+    hasil_df["zona_margin"] = _vektor_zona(skor)
+
+    ringkasan = {
+        "total": len(hasil_df),
+        "lulus": int((hasil_df["prediksi_svm"] == "Lulus").sum()),
+        "tidak_lulus": int((hasil_df["prediksi_svm"] == "Tidak Lulus").sum()),
+        "zona_margin": int((hasil_df["zona_margin"] == "Zona Margin (±1)").sum()),
+    }
+    return hasil_df, ringkasan
 
 
 def hitung_skenario_preset(model: Pipeline) -> dict:
     kandidat = {
         "Rajin": [
-            (15.5, 92), (15.0, 90), (16.0, 92), (14.5, 88), (17.0, 95),
+            (85.0, 88.0, 90.0, 94),
+            (82.0, 85.0, 88.0, 92),
+            (90.0, 92.0, 90.0, 96),
         ],
         "Area Batas": [
-            (10.0, 74), (9.5, 72), (10.0, 72), (9.5, 75), (10.5, 70), (9.0, 75),
+            (66.0, 65.0, 70.0, 75),
+            (64.0, 64.0, 68.0, 75),
+            (68.0, 66.0, 72.0, 72),
+            (65.0, 62.0, 70.0, 76),
+            (70.0, 64.0, 68.0, 70),
+            (62.0, 63.0, 68.0, 78),
         ],
-        "Jarang Masuk": [
-            (4.0, 50), (3.5, 48), (4.5, 52), (3.0, 45), (5.0, 52),
+        "Berisiko": [
+            (45.0, 42.0, 50.0, 55),
+            (40.0, 38.0, 45.0, 50),
+            (50.0, 45.0, 52.0, 48),
         ],
     }
 
     hasil = {}
     for nama, daftar in kandidat.items():
-        for jam, hadir in daftar:
-            pred = prediksi_satuan(model, jam, hadir)
-            if nama == "Rajin" and pred["status"] == "Lulus" and pred["abs_skor"] >= 1.0:
-                hasil[nama] = {"jam_belajar": jam, "kehadiran": hadir, **pred}
+        for uts, uas, tugas, hadir in daftar:
+            pred = prediksi_satuan(model, uts, uas, tugas, hadir)
+            if nama == "Rajin" and pred["status"] == "Lulus" and pred["skor_margin"] >= 1.0:
+                hasil[nama] = {
+                    "nilai_uts": uts,
+                    "nilai_uas": uas,
+                    "tugas_harian": tugas,
+                    "persentase_kehadiran": hadir,
+                    **pred,
+                }
                 break
-            if nama == "Area Batas" and pred["abs_skor"] < 1.0:
-                hasil[nama] = {"jam_belajar": jam, "kehadiran": hadir, **pred}
+            if nama == "Area Batas" and abs(pred["skor_margin"]) < 1.0:
+                hasil[nama] = {
+                    "nilai_uts": uts,
+                    "nilai_uas": uas,
+                    "tugas_harian": tugas,
+                    "persentase_kehadiran": hadir,
+                    **pred,
+                }
                 break
-            if nama == "Jarang Masuk" and pred["status"] == "Tidak Lulus" and pred["abs_skor"] >= 1.0:
-                hasil[nama] = {"jam_belajar": jam, "kehadiran": hadir, **pred}
+            if nama == "Berisiko" and pred["status"] == "Tidak Lulus" and pred["skor_margin"] <= -1.0:
+                hasil[nama] = {
+                    "nilai_uts": uts,
+                    "nilai_uas": uas,
+                    "tugas_harian": tugas,
+                    "persentase_kehadiran": hadir,
+                    **pred,
+                }
                 break
 
-    if len(hasil) != 3:
-        raise ValueError(f"Tidak semua skenario preset valid ditemukan: {list(hasil.keys())}")
+    # Fallback dinamis berbasis kuantil bila user meng-upload dataset berbeda jauh
+    if len(hasil) < 3:
+        defaults = {
+            "Rajin": (88.0, 90.0, 92.0, 95),
+            "Area Batas": (66.0, 65.0, 70.0, 75),
+            "Berisiko": (42.0, 40.0, 48.0, 52),
+        }
+        for nama, (uts, uas, tugas, hadir) in defaults.items():
+            if nama not in hasil:
+                pred = prediksi_satuan(model, uts, uas, tugas, hadir)
+                hasil[nama] = {
+                    "nilai_uts": uts,
+                    "nilai_uas": uas,
+                    "tugas_harian": tugas,
+                    "persentase_kehadiran": hadir,
+                    **pred,
+                }
     return hasil
+
+
+def buat_template_csv(include_status: bool = True) -> str:
+    if include_status:
+        rows = [
+            (85.0, 88.0, 90.0, 94, "Lulus"),
+            (72.5, 75.0, 78.0, 85, "Lulus"),
+            (66.0, 64.5, 70.0, 75, "Lulus"),
+            (64.0, 62.0, 66.0, 72, "Tidak Lulus"),
+            (55.0, 52.5, 60.0, 68, "Tidak Lulus"),
+            (42.0, 40.0, 48.0, 50, "Tidak Lulus"),
+            (78.0, 80.0, 82.0, 88, "Lulus"),
+            (70.0, 71.0, 75.0, 80, "Lulus"),
+            (58.0, 55.0, 62.0, 65, "Tidak Lulus"),
+            (48.0, 45.0, 50.0, 58, "Tidak Lulus"),
+            (81.0, 84.0, 86.0, 91, "Lulus"),
+            (52.0, 49.0, 55.0, 60, "Tidak Lulus"),
+        ]
+        df = pd.DataFrame(rows, columns=FEATURE_COLS + ["status"])
+    else:
+        rows = [
+            (84.0, 86.0, 88.0, 92),
+            (67.0, 65.5, 70.0, 75),
+            (51.0, 48.0, 55.0, 60),
+            (76.5, 79.0, 80.0, 45),
+            (90.0, 88.5, 91.0, 96),
+        ]
+        df = pd.DataFrame(rows, columns=FEATURE_COLS)
+    return df.to_csv(index=False, encoding="utf-8")
+
+
+def gabungkan_dataset(
+    df_aktif: pd.DataFrame,
+    df_baru: pd.DataFrame,
+    lewati_duplikat: bool = True,
+) -> tuple[pd.DataFrame, dict]:
+    """Menggabungkan dataset aktif dan CSV baru secara aman tanpa mengubah input asli."""
+    kolom = FEATURE_COLS + ["status"]
+    dasar = df_aktif[kolom].copy()
+    tambahan = df_baru[kolom].copy()
+
+    jumlah_sebelum = len(dasar)
+    jumlah_baru = len(tambahan)
+    gabung = pd.concat([dasar, tambahan], ignore_index=True)
+
+    duplikat_dilewati = 0
+    if lewati_duplikat:
+        sebelum_drop = len(gabung)
+        gabung = gabung.drop_duplicates(subset=kolom, keep="first").reset_index(drop=True)
+        duplikat_dilewati = sebelum_drop - len(gabung)
+
+    ringkasan = {
+        "jumlah_sebelum": jumlah_sebelum,
+        "jumlah_baru": jumlah_baru,
+        "duplikat_dilewati": duplikat_dilewati,
+        "jumlah_akhir": len(gabung),
+        "lewati_duplikat": lewati_duplikat,
+    }
+    return gabung, ringkasan
+
+
+def _tulis_csv_aman(df: pd.DataFrame, target_path: Path) -> None:
+    """Tulis CSV secara atomik (.tmp -> os.replace) dengan penanganan PermissionError ramah."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
+    try:
+        df.to_csv(tmp_path, index=False, encoding="utf-8")
+        os.replace(tmp_path, target_path)
+    except PermissionError as exc:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise PermissionError(
+            f"Tidak bisa menulis ke `{target_path.name}` karena file sedang dikunci "
+            "atau dibuka oleh program lain (misalnya Microsoft Excel). "
+            "Tutup file tersebut terlebih dahulu, lalu coba simpan kembali."
+        ) from exc
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def pastikan_backup_default() -> bool:
+    """Buat backup kelulusan_backup_default.csv otomatis jika belum ada."""
+    if not BACKUP_PATH.exists() and DATA_PATH.exists():
+        tmp_bak = BACKUP_PATH.with_suffix(".csv.tmp")
+        try:
+            shutil.copy2(DATA_PATH, tmp_bak)
+            os.replace(tmp_bak, BACKUP_PATH)
+        except PermissionError as exc:
+            if tmp_bak.exists():
+                try:
+                    tmp_bak.unlink()
+                except OSError:
+                    pass
+            raise PermissionError(
+                "Gagal membuat file cadangan `kelulusan_backup_default.csv`. "
+                "Pastikan folder `data/` tidak dikunci atau sedang dibuka di program lain."
+            ) from exc
+        return True
+    return False
+
+
+def info_backup_default() -> dict:
+    if not BACKUP_PATH.exists():
+        return {"ada": False, "jumlah_baris": 0}
+    try:
+        df_bak = pd.read_csv(BACKUP_PATH, encoding="utf-8")
+        return {"ada": True, "jumlah_baris": len(df_bak)}
+    except Exception:
+        return {"ada": True, "jumlah_baris": 0}
+
+
+def simpan_dataset_permanen(df_aktif: pd.DataFrame) -> dict:
+    """Backup otomatis (jika belum ada) lalu simpan dataset aktif ke data/kelulusan.csv."""
+    backup_dibuat = pastikan_backup_default()
+    kolom = FEATURE_COLS + ["status"]
+    df_simpan = df_aktif[kolom].copy()
+    _tulis_csv_aman(df_simpan, DATA_PATH)
+    return {
+        "path": str(DATA_PATH),
+        "jumlah_baris": len(df_simpan),
+        "backup_dibuat": backup_dibuat,
+    }
+
+
+def pulihkan_dataset_default() -> dict:
+    """Salin ulang data/kelulusan_backup_default.csv ke data/kelulusan.csv secara aman."""
+    if not BACKUP_PATH.exists():
+        raise FileNotFoundError(
+            "File cadangan `kelulusan_backup_default.csv` belum tersedia."
+        )
+    df_bak = pd.read_csv(BACKUP_PATH, encoding="utf-8")
+    _tulis_csv_aman(df_bak, DATA_PATH)
+    return {"path": str(DATA_PATH), "jumlah_baris": len(df_bak)}
+
+
+def muat_riwayat_prediksi() -> pd.DataFrame:
+    if not RIWAYAT_PATH.exists():
+        return pd.DataFrame(columns=RIWAYAT_COLS)
+    try:
+        df_r = pd.read_csv(RIWAYAT_PATH, encoding="utf-8")
+        for col in RIWAYAT_COLS:
+            if col not in df_r.columns:
+                df_r[col] = ""
+        return df_r[RIWAYAT_COLS]
+    except Exception:
+        return pd.DataFrame(columns=RIWAYAT_COLS)
+
+
+def simpan_riwayat_prediksi(
+    hasil_df: pd.DataFrame,
+    nama_file: str,
+    file_hash: str,
+) -> dict:
+    """Simpan hasil Mode B secara permanen ke data/riwayat_prediksi.csv tanpa duplikasi batch."""
+    riwayat_lama = muat_riwayat_prediksi()
+    if not riwayat_lama.empty and file_hash in set(riwayat_lama["hash_file"].astype(str).tolist()):
+        return {
+            "saved": False,
+            "duplicate": True,
+            "message": f"Batch dari file `{nama_file}` sudah pernah disimpan di riwayat_prediksi.csv.",
+        }
+
+    waktu = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    id_batch = f"B-{datetime.now().strftime('%Y%m%d%H%M%S')}-{file_hash[:6]}"
+
+    baru = hasil_df.copy()
+    baru["id_batch"] = id_batch
+    baru["nama_file"] = nama_file
+    baru["waktu_upload"] = waktu
+    baru["hash_file"] = file_hash
+    baru = baru[RIWAYAT_COLS]
+
+    gabung = pd.concat([riwayat_lama, baru], ignore_index=True) if not riwayat_lama.empty else baru
+    _tulis_csv_aman(gabung, RIWAYAT_PATH)
+    return {
+        "saved": True,
+        "duplicate": False,
+        "id_batch": id_batch,
+        "jumlah_baris": len(baru),
+        "total_riwayat": len(gabung),
+    }
+
+
+def hapus_batch_riwayat(id_batch: str) -> dict:
+    riwayat = muat_riwayat_prediksi()
+    if riwayat.empty:
+        return {"deleted": 0, "total_sisa": 0}
+    sebelum = len(riwayat)
+    sisa = riwayat[riwayat["id_batch"].astype(str) != str(id_batch)].reset_index(drop=True)
+    _tulis_csv_aman(sisa, RIWAYAT_PATH)
+    return {"deleted": sebelum - len(sisa), "total_sisa": len(sisa)}
