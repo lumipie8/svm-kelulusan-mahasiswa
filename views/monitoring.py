@@ -10,21 +10,19 @@ from matplotlib.colors import LinearSegmentedColormap
 from svm_model import (
     FEATURE_COLS,
     FEATURE_LABELS,
+    atur_dataset_aktif,
     buat_template_csv,
-    gabungkan_dataset,
-    hapus_batch_riwayat,
+    hapus_baris_dataset,
+    hapus_dataset_upload,
     info_backup_default,
-    muat_riwayat_prediksi,
+    muat_registry,
     parse_csv_upload,
-    prediksi_batch,
     pulihkan_dataset_default,
-    simpan_dataset_permanen,
-    simpan_riwayat_prediksi,
+    tambah_dataset_upload,
 )
 
 
 def _buat_distribusi_skor(df: pd.DataFrame):
-    """Opsi A (Monitoring): Histogram distribusi decision_function per kelas."""
     skor_lulus = df.loc[df["status"] == "Lulus", "skor_margin"].to_numpy()
     skor_tidak = df.loc[df["status"] == "Tidak Lulus", "skor_margin"].to_numpy()
 
@@ -59,7 +57,6 @@ def _buat_distribusi_skor(df: pd.DataFrame):
 
 
 def _buat_grafik_koefisien(bundle: dict):
-    """Opsi A (Monitoring): Pengaruh global masing-masing fitur (coef_ terstandarisasi)."""
     labels = [FEATURE_LABELS[c] for c in FEATURE_COLS]
     coefs = bundle["coef"]
 
@@ -153,7 +150,6 @@ def _render_tab_monitoring(bundle: dict):
     df = bundle["df"].copy()
     total_uji = bundle["total_uji"]
 
-    # 4 Metrik Evaluasi Dinamis
     m1, m2, m3, m4 = st.columns(4)
     eval_cards = [
         (m1, "Akurasi Uji", f"{bundle['akurasi']*100:.2f}%", f"{bundle['benar']}/{total_uji} benar", "navy"),
@@ -176,7 +172,6 @@ def _render_tab_monitoring(bundle: dict):
 
     st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
 
-    # 2 Grafik Opsi A: Distribusi Skor & Koefisien Fitur
     g1, g2 = st.columns([1.15, 1], gap="medium")
     with g1:
         with st.container(border=True):
@@ -206,7 +201,6 @@ def _render_tab_monitoring(bundle: dict):
 
     st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
 
-    # Confusion Matrix + Ringkasan 4 Konsep
     c_cm, c_konsep = st.columns([1, 1.15], gap="medium")
     with c_cm:
         with st.container(border=True):
@@ -251,7 +245,6 @@ def _render_tab_monitoring(bundle: dict):
 
     st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
 
-    # Tabel Monitoring dengan Filter, Sort & Pagination
     with st.container(border=True):
         st.markdown(
             """
@@ -380,12 +373,68 @@ def _render_tab_monitoring(bundle: dict):
                 st.session_state["mon_page"] = hal + 1
                 st.rerun()
 
+        # Hapus baris data tertentu (khusus saat mode "Gunakan 1 Dataset Saja")
+        if bundle["active_mode"] == "single" and bundle["active_id"]:
+            with st.expander("Hapus Salah Satu Baris Data"):
+                st.caption(
+                    f"Menghapus baris secara permanen dari **`{bundle['source_name']}`**. "
+                    "Jika file yang diubah adalah `kelulusan.csv`, backup `kelulusan_backup_default.csv` tetap utuh."
+                )
+                opsi_baris = [
+                    f"#{idx + 1} — UTS: {r['nilai_uts']:.1f} | UAS: {r['nilai_uas']:.1f} | "
+                    f"Tugas: {r['tugas_harian']:.1f} | Hadir: {int(r['persentase_kehadiran'])}% | {r['status']}"
+                    for idx, r in df.iterrows()
+                ]
+                pilih_hapus = st.multiselect(
+                    "Pilih 1 atau beberapa baris yang ingin dihapus",
+                    options=list(range(len(opsi_baris))),
+                    format_func=lambda i: opsi_baris[i],
+                    key="del_rows_select",
+                )
+                if pilih_hapus:
+                    konf_hapus_baris = st.checkbox(
+                        f"Saya yakin menghapus permanen {len(pilih_hapus)} baris terpilih dari {bundle['source_name']}",
+                        value=False,
+                        key="chk_confirm_del_rows",
+                    )
+                    if st.button(
+                        "Hapus Baris Terpilih",
+                        icon=":material/delete:",
+                        disabled=not konf_hapus_baris,
+                        key="btn_del_rows",
+                    ):
+                        try:
+                            res_d = hapus_baris_dataset(bundle["active_id"], pilih_hapus)
+                            if res_d["ok"]:
+                                st.session_state["mon_flash"] = {
+                                    "ok": True,
+                                    "text": (
+                                        f"Berhasil menghapus **{res_d['dihapus']} baris** dari `{res_d['nama_file']}`. "
+                                        f"Sisa data: **{res_d['sisa']:,} baris**."
+                                    ),
+                                }
+                                st.session_state["mon_page"] = 1
+                                st.cache_resource.clear()
+                                st.rerun()
+                            else:
+                                st.error(res_d["error"])
+                        except PermissionError as exc:
+                            st.error(str(exc))
 
-def _render_tab_upload(bundle: dict):
+
+def _render_tab_kelola(bundle: dict):
+    if st.session_state.get("mon_flash"):
+        msg = st.session_state.pop("mon_flash")
+        if msg["ok"]:
+            st.success(msg["text"])
+        else:
+            st.warning(msg["text"])
+
+    # Panel 1: Upload CSV (Wajib dengan Kolom status)
     with st.container(border=True):
         st.markdown(
             """
-            <div class="card-title">Upload CSV (Dual-Mode: Re-training &amp; Prediksi Massal)</div>
+            <div class="card-title">Upload CSV (Wajib dengan Kolom <code>status</code>)</div>
             <div class="card-sub">
                 Mendukung koma (<code>,</code>) maupun titik koma (<code>;</code>), encoding UTF-8 / UTF-8-SIG / Latin-1, serta desimal koma (mis. <code>75,5</code>).
             </div>
@@ -393,497 +442,271 @@ def _render_tab_upload(bundle: dict):
             unsafe_allow_html=True,
         )
 
-        t1, t2 = st.columns(2)
-        with t1:
-            st.download_button(
-                "Unduh Template CSV Re-training (dengan status)",
-                data=buat_template_csv(include_status=True).encode("utf-8"),
-                file_name="template_retraining_kelulusan.csv",
-                mime="text/csv",
-                icon=":material/download:",
-                width="stretch",
-            )
-        with t2:
-            st.download_button(
-                "Unduh Template CSV Prediksi Massal (tanpa status)",
-                data=buat_template_csv(include_status=False).encode("utf-8"),
-                file_name="template_batch_prediksi.csv",
-                mime="text/csv",
-                icon=":material/download:",
-                width="stretch",
-            )
-
-        if st.session_state.get("last_save_summary"):
-            s = st.session_state.pop("last_save_summary")
-            if s.get("jenis") == "pulihkan":
-                st.success(
-                    f"**Berhasil Memulihkan `kelulusan.csv` ke Backup Default!**  \n"
-                    f"Total data aktif sekarang: **{s['jumlah_akhir']:,} baris** "
-                    f"({len(bundle['X_train']):,} latih / {bundle['total_uji']:,} uji)."
-                )
-            else:
-                info_bak = " File cadangan `kelulusan_backup_default.csv` dibuat otomatis." if s.get("backup_dibuat") else ""
-                st.success(
-                    f"**Tersimpan Permanen ke `data/kelulusan.csv` (`{s['filename']}`)**  \n"
-                    f"Baris sebelumnya: **{s['jumlah_sebelum']:,}** · "
-                    f"Baris CSV baru: **{s['jumlah_baru']:,}** · "
-                    f"Duplikat dilewati: **{s['duplikat_dilewati']:,}** · "
-                    f"**Total akhir di `kelulusan.csv`: {s['jumlah_akhir']:,} baris** "
-                    f"({len(bundle['X_train']):,} latih / {bundle['total_uji']:,} uji).{info_bak}"
-                )
-
-        if st.session_state.get("last_riwayat_msg"):
-            msg_r = st.session_state.pop("last_riwayat_msg")
-            if msg_r["ok"]:
-                st.success(msg_r["text"])
-            else:
-                st.warning(msg_r["text"])
-
-        ringk_terakhir = st.session_state.get("last_merge_summary")
-        if ringk_terakhir:
-            if ringk_terakhir["mode"] == "gabung":
-                st.info(
-                    f"**Perubahan Sesi Sementara (`{ringk_terakhir['filename']}`)**  \n"
-                    f"Data sebelum digabung: **{ringk_terakhir['jumlah_sebelum']:,}** · "
-                    f"Baris CSV baru: **{ringk_terakhir['jumlah_baru']:,}** · "
-                    f"Duplikat dilewati: **{ringk_terakhir['duplikat_dilewati']:,}** · "
-                    f"**Total data sesi: {ringk_terakhir['jumlah_akhir']:,} baris** "
-                    f"({len(bundle['X_train']):,} latih / {bundle['total_uji']:,} uji). "
-                    "Belum tersimpan permanen — klik **Simpan Permanen ke kelulusan.csv** di bawah jika ingin menyimpan."
-                )
-            else:
-                st.info(
-                    f"**Dataset Sesi Diganti Sementara (`{ringk_terakhir['filename']}`)**  \n"
-                    f"Total data sesi sekarang: **{ringk_terakhir['jumlah_akhir']:,} baris** "
-                    f"({len(bundle['X_train']):,} latih / {bundle['total_uji']:,} uji)."
-                )
-
-        if not bundle["is_default"]:
-            st.markdown("---")
-            st.markdown(
-                """
-                <div class="card-title" style="margin-bottom:4px;">Simpan Perubahan Sesi ke Disk</div>
-                <div class="card-sub">
-                    Dataset yang sedang aktif masih bersifat sementara di sesi ini. Simpan permanen ke <code>data/kelulusan.csv</code> agar tidak hilang saat refresh/restart.
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            konfirmasi_sesi = st.checkbox(
-                "Saya yakin menyimpan perubahan ini secara permanen ke kelulusan.csv",
-                value=False,
-                key="chk_confirm_save_sesi",
-            )
-            if st.button(
-                "Simpan Permanen ke kelulusan.csv",
-                icon=":material/save:",
-                type="primary",
-                disabled=not konfirmasi_sesi,
-                key="btn_save_sesi_permanent",
-            ):
-                try:
-                    info_s = simpan_dataset_permanen(bundle["df"])
-                    r_meta = st.session_state.get("last_merge_summary") or {}
-                    st.session_state["last_save_summary"] = {
-                        "jenis": "simpan",
-                        "filename": r_meta.get("filename", bundle["source_name"]),
-                        "jumlah_sebelum": r_meta.get("jumlah_sebelum", len(bundle["df"])),
-                        "jumlah_baru": r_meta.get("jumlah_baru", len(bundle["df"])),
-                        "duplikat_dilewati": r_meta.get("duplikat_dilewati", 0),
-                        "jumlah_akhir": info_s["jumlah_baris"],
-                        "backup_dibuat": info_s["backup_dibuat"],
-                    }
-                    st.session_state["active_upload"] = None
-                    st.session_state["applied_upload_hashes"] = set()
-                    st.session_state["last_merge_summary"] = None
-                    st.session_state["mon_page"] = 1
-                    st.cache_resource.clear()
-                    st.rerun()
-                except PermissionError as exc:
-                    st.error(str(exc))
+        st.download_button(
+            "Unduh Template CSV Re-training (dengan status)",
+            data=buat_template_csv().encode("utf-8"),
+            file_name="template_retraining_kelulusan.csv",
+            mime="text/csv",
+            icon=":material/download:",
+            width="stretch",
+        )
 
         st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
 
         uploaded = st.file_uploader(
-            "Pilih file CSV mahasiswa",
+            "Pilih file CSV dataset berlabel (wajib kolom `status`)",
             type=["csv"],
-            help="Jika kolom `status` tersedia → Mode Re-training. Jika tidak ada → Mode Prediksi Massal.",
+            key="uploader_retrain",
         )
 
         if uploaded is not None:
             raw_bytes = uploaded.getvalue()
-            file_hash = hashlib.md5(raw_bytes).hexdigest()
+            raw_hash = hashlib.md5(raw_bytes).hexdigest()
             parsed = parse_csv_upload(raw_bytes, uploaded.name)
 
             if not parsed["ok"]:
                 st.error(parsed["error"])
-                return
+            else:
+                lap = parsed["laporan"]
+                alasan = lap["alasan_lewat"]
+                st.info(
+                    f"**File Valid (`{uploaded.name}`)**  \n"
+                    f"Encoding: `{lap['encoding']}` · Pemisah: `{lap['delimiter']}` · "
+                    f"Baris valid: **{lap['total_valid']:,}** dari {lap['total_awal']:,} · "
+                    f"Dilewati: **{lap['baris_dilewati']:,}** "
+                    f"(kosong/non-angka: {alasan['kosong_atau_non_angka']}, "
+                    f"luar 0–100: {alasan['luar_rentang']}, label invalid: {alasan['label_invalid']}) · "
+                    f"Desimal koma diperbaiki: **{lap['angka_diperbaiki']:,}**"
+                )
 
-            lap = parsed["laporan"]
-            alasan = lap["alasan_lewat"]
-            info_mode = "Mode A — Re-training (kolom `status` terdeteksi)" if parsed["mode"] == "retrain" else "Mode B — Prediksi Massal (tanpa kolom `status`)"
-            st.info(
-                f"**{info_mode}**  \n"
-                f"Encoding: `{lap['encoding']}` · Pemisah: `{lap['delimiter']}` · "
-                f"Baris valid: **{lap['total_valid']}** dari {lap['total_awal']} · "
-                f"Dilewati: **{lap['baris_dilewati']}** "
-                f"(kosong/non-angka: {alasan['kosong_atau_non_angka']}, "
-                f"luar 0–100: {alasan['luar_rentang']}, label invalid: {alasan['label_invalid']}) · "
-                f"Angka desimal koma diperbaiki: **{lap['angka_diperbaiki']}**"
-            )
-
-            if parsed["mode"] == "retrain":
-                st.markdown("#### Opsi Penerapan Re-training")
-                mode_terap = st.radio(
-                    "Pilih cara menerapkan data baru ke model",
-                    ["Gabungkan (Tambah ke Data Aktif)", "Ganti Dataset Sesi"],
+                aktifkan_langsung = st.radio(
+                    "Setelah file disimpan",
+                    ["Langsung aktifkan dataset ini saja", "Tetap gunakan dataset aktif saat ini"],
                     index=0,
                     horizontal=True,
-                    key="radio_mode_retrain",
+                    key=f"radio_after_save_{raw_hash}",
                 )
 
-                lewati_dup = True
-                if mode_terap == "Gabungkan (Tambah ke Data Aktif)":
-                    lewati_dup = st.checkbox(
-                        "Lewati baris duplikat (cek kesamaan seluruh 5 kolom)",
-                        value=True,
-                        key="chk_skip_dup",
-                    )
-
-                applied_hashes = st.session_state.setdefault("applied_upload_hashes", set())
-                sudah_diterapkan = file_hash in applied_hashes
-                izinkan_ulang = False
-
-                if sudah_diterapkan:
-                    st.warning(
-                        f"File **{uploaded.name}** sudah pernah diterapkan pada sesi ini. "
-                        "Untuk mencegah penggabungan ganda, centang konfirmasi di bawah jika memang ingin menerapkannya ulang, "
-                        "atau reset ke dataset default."
-                    )
-                    izinkan_ulang = st.checkbox(
-                        "Izinkan terapkan ulang file yang sama",
-                        value=False,
-                        key=f"chk_reapply_{file_hash}",
-                    )
-
-                konfirmasi_file_perm = st.checkbox(
-                    "Saya yakin menyimpan perubahan ini secara permanen ke kelulusan.csv",
-                    value=False,
-                    key=f"chk_confirm_file_{file_hash}",
-                )
-
-                act1, act2 = st.columns(2)
-                with act1:
-                    klik_sesi = st.button(
-                        "Terapkan ke Sesi",
-                        icon=":material/model_training:",
-                        disabled=sudah_diterapkan and not izinkan_ulang,
-                        key="btn_apply_retrain",
-                        width="stretch",
-                    )
-                with act2:
-                    klik_perm = st.button(
-                        "Simpan Permanen ke kelulusan.csv",
-                        type="primary",
-                        icon=":material/save:",
-                        disabled=(not konfirmasi_file_perm) or (sudah_diterapkan and not izinkan_ulang),
-                        key="btn_save_direct_permanent",
-                        width="stretch",
-                    )
-
-                if klik_sesi:
-                    if mode_terap == "Gabungkan (Tambah ke Data Aktif)":
-                        df_gabung, ringk_gabung = gabungkan_dataset(
-                            bundle["df"], parsed["df"], lewati_duplikat=lewati_dup
-                        )
-                        combined_hash = hashlib.md5(
-                            df_gabung.to_csv(index=False).encode("utf-8")
-                        ).hexdigest()
-                        ditambahkan = ringk_gabung["jumlah_akhir"] - ringk_gabung["jumlah_sebelum"]
-                        st.session_state["active_upload"] = {
-                            "hash": combined_hash,
-                            "filename": f"Gabungan (+{ditambahkan:,} data · {uploaded.name})",
-                            "df": df_gabung,
-                        }
-                        st.session_state["last_merge_summary"] = {
-                            "mode": "gabung",
-                            "filename": uploaded.name,
-                            **ringk_gabung,
-                        }
-                    else:
-                        st.session_state["active_upload"] = {
-                            "hash": file_hash,
-                            "filename": uploaded.name,
-                            "df": parsed["df"][FEATURE_COLS + ["status"]].copy(),
-                        }
-                        st.session_state["last_merge_summary"] = {
-                            "mode": "ganti",
-                            "filename": uploaded.name,
-                            "jumlah_sebelum": len(bundle["df"]),
-                            "jumlah_baru": len(parsed["df"]),
-                            "duplikat_dilewati": 0,
-                            "jumlah_akhir": len(parsed["df"]),
-                        }
-                    applied_hashes.add(file_hash)
-                    st.session_state["mon_page"] = 1
-                    st.rerun()
-
-                if klik_perm:
+                if st.button(
+                    "Simpan File ke Daftar Dataset",
+                    type="primary",
+                    icon=":material/save:",
+                    key=f"btn_save_file_{raw_hash}",
+                ):
                     try:
-                        if mode_terap == "Gabungkan (Tambah ke Data Aktif)":
-                            df_target, ringk_target = gabungkan_dataset(
-                                bundle["df"], parsed["df"], lewati_duplikat=lewati_dup
-                            )
-                        else:
-                            df_target = parsed["df"][FEATURE_COLS + ["status"]].copy()
-                            ringk_target = {
-                                "jumlah_sebelum": len(bundle["df"]),
-                                "jumlah_baru": len(df_target),
-                                "duplikat_dilewati": 0,
-                                "jumlah_akhir": len(df_target),
+                        res = tambah_dataset_upload(
+                            parsed["df"],
+                            uploaded.name,
+                            raw_hash,
+                            aktifkan=(aktifkan_langsung == "Langsung aktifkan dataset ini saja"),
+                        )
+                        if res["saved"]:
+                            e = res["entry"]
+                            st.session_state["mon_flash"] = {
+                                "ok": True,
+                                "text": (
+                                    f"File **`{e['nama_file']}`** berhasil disimpan ke `uploaded_datasets/` "
+                                    f"(**{e['jumlah_baris']:,} baris** · Lulus: {e['jumlah_lulus']:,} / "
+                                    f"Tidak Lulus: {e['jumlah_tidak_lulus']:,})."
+                                ),
                             }
-                        info_s = simpan_dataset_permanen(df_target)
-                        st.session_state["last_save_summary"] = {
-                            "jenis": "simpan",
-                            "filename": uploaded.name,
-                            **ringk_target,
-                            "backup_dibuat": info_s["backup_dibuat"],
-                        }
-                        applied_hashes.add(file_hash)
-                        st.session_state["active_upload"] = None
-                        st.session_state["last_merge_summary"] = None
-                        st.session_state["mon_page"] = 1
-                        st.cache_resource.clear()
-                        st.rerun()
+                            st.session_state["mon_page"] = 1
+                            st.cache_resource.clear()
+                            st.rerun()
+                        else:
+                            st.warning(res["message"])
                     except PermissionError as exc:
                         st.error(str(exc))
 
-                st.dataframe(parsed["df"].head(15), width="stretch", hide_index=True)
-            else:
-                hasil_df, ringk = prediksi_batch(bundle["model"], parsed["df"])
-                b1, b2, b3, b4 = st.columns(4)
-                for col, lbl, val, cls in [
-                    (b1, "Total Diprediksi", f"{ringk['total']:,}", "navy"),
-                    (b2, "Prediksi Lulus", f"{ringk['lulus']:,}", "lulus"),
-                    (b3, "Tidak Lulus", f"{ringk['tidak_lulus']:,}", "tidak"),
-                    (b4, "Zona Margin (±1)", f"{ringk['zona_margin']:,}", "warn"),
-                ]:
-                    with col:
-                        st.markdown(
-                            f"""
-                            <div class="kpi-card">
-                                <div class="kpi-label">{lbl}</div>
-                                <div class="kpi-value {cls}">{val}</div>
-                            </div>
-                            """,
-                            unsafe_allow_html=True,
-                        )
-                st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+                st.dataframe(parsed["df"].head(12), width="stretch", hide_index=True)
 
-                ba1, ba2 = st.columns(2)
-                with ba1:
-                    st.download_button(
-                        "Unduh Hasil Prediksi Massal (CSV)",
-                        data=hasil_df.to_csv(index=False).encode("utf-8"),
-                        file_name=f"hasil_prediksi_{uploaded.name}",
-                        mime="text/csv",
-                        icon=":material/download:",
-                        width="stretch",
-                    )
-                with ba2:
-                    if st.button(
-                        "Simpan Permanen ke Riwayat Prediksi",
-                        type="primary",
-                        icon=":material/history:",
-                        key=f"btn_save_riwayat_{file_hash}",
-                        width="stretch",
-                    ):
-                        try:
-                            res_r = simpan_riwayat_prediksi(hasil_df, uploaded.name, file_hash)
-                            if res_r["saved"]:
-                                st.session_state["last_riwayat_msg"] = {
-                                    "ok": True,
-                                    "text": (
-                                        f"Berhasil menyimpan **{res_r['jumlah_baris']:,} baris** "
-                                        f"(Batch `{res_r['id_batch']}` dari `{uploaded.name}`) "
-                                        f"ke `data/riwayat_prediksi.csv`. Total riwayat: **{res_r['total_riwayat']:,} baris**. "
-                                        "File `kelulusan.csv` tidak diubah."
-                                    ),
-                                }
-                            else:
-                                st.session_state["last_riwayat_msg"] = {
-                                    "ok": False,
-                                    "text": res_r["message"],
-                                }
-                            st.rerun()
-                        except PermissionError as exc:
-                            st.error(str(exc))
+    st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
 
-                with st.expander("Catatan Keamanan: Mengapa hasil Mode B tidak masuk ke kelulusan.csv?"):
-                    st.markdown(
-                        "Kolom `prediksi_svm` adalah **hasil tebakan model**, bukan label aktual. "
-                        "Mencampurnya langsung ke `kelulusan.csv` dapat menimbulkan bias *pseudo-labeling / self-training*. "
-                        "Jika memang dibutuhkan untuk simulasi data latih baru, ekspor hasil CSV ini, "
-                        "verifikasi/koreksi kolom `status` secara manual di Microsoft Excel, lalu unggah kembali lewat **Mode A (Re-training)**."
-                    )
+    # Panel 2: Pilih & Kelola Dataset Tersimpan
+    reg = muat_registry()
+    datasets = reg["datasets"]
+    aktif_set = set(reg["active_selection"])
 
-                st.dataframe(
-                    hasil_df,
-                    width="stretch",
-                    hide_index=True,
-                    column_config={
-                        "nilai_uts": st.column_config.NumberColumn("Nilai UTS", format="%.1f"),
-                        "nilai_uas": st.column_config.NumberColumn("Nilai UAS", format="%.1f"),
-                        "tugas_harian": st.column_config.NumberColumn("Tugas Harian", format="%.1f"),
-                        "persentase_kehadiran": st.column_config.ProgressColumn(
-                            "Kehadiran", min_value=0, max_value=100, format="%d%%"
-                        ),
-                        "skor_keputusan": st.column_config.NumberColumn("Skor f(z)", format="%+.4f"),
-                    },
-                )
-
-
-def _render_tab_riwayat():
-    riwayat = muat_riwayat_prediksi()
     with st.container(border=True):
         st.markdown(
             """
-            <div class="card-title">Riwayat Prediksi Tersimpan (<code>data/riwayat_prediksi.csv</code>)</div>
-            <div class="card-sub">Hasil Prediksi Massal (Mode B) disimpan terpisah di disk agar tidak mencemari data latih <code>kelulusan.csv</code>.</div>
+            <div class="card-title">Pilih &amp; Kelola Dataset Tersimpan</div>
+            <div class="card-sub">
+                Pilih satu dataset saja atau gabungkan beberapa file. Pilihan terakhir tersimpan permanen di <code>dataset_registry.json</code>.
+            </div>
             """,
             unsafe_allow_html=True,
         )
 
-        if riwayat.empty:
-            st.info(
-                "Belum ada batch prediksi massal yang disimpan. "
-                "Unggah CSV tanpa kolom `status` di tab **Upload CSV (Re-training / Batch)**, "
-                "lalu klik **Simpan Permanen ke Riwayat Prediksi**."
-            )
-            return
+        # Daftar seluruh file tersimpan
+        baris_daftar = []
+        for d in datasets:
+            status_badge = []
+            if d["id"] in aktif_set:
+                status_badge.append("Aktif")
+            if d.get("is_default"):
+                status_badge.append("Default")
+            baris_daftar.append({
+                "Nama File": d["nama_file"],
+                "Waktu Upload": d["waktu_upload"],
+                "Jumlah Baris": d["jumlah_baris"],
+                "Lulus": d["jumlah_lulus"],
+                "Tidak Lulus": d["jumlah_tidak_lulus"],
+                "Status": " · ".join(status_badge) if status_badge else "Tersimpan",
+            })
+        st.dataframe(pd.DataFrame(baris_daftar), width="stretch", hide_index=True)
 
-        # Ringkasan per batch
-        ringk_batch = (
-            riwayat.groupby(["id_batch", "waktu_upload", "nama_file"], as_index=False)
-            .agg(
-                jumlah_baris=("prediksi_svm", "size"),
-                lulus=("prediksi_svm", lambda s: int((s == "Lulus").sum())),
-                tidak_lulus=("prediksi_svm", lambda s: int((s == "Tidak Lulus").sum())),
-                zona_margin=("zona_margin", lambda s: int((s == "Zona Margin (±1)").sum())),
-            )
-            .sort_values("waktu_upload", ascending=False)
-        )
-        st.markdown("#### Daftar Batch Tersimpan")
-        st.dataframe(
-            ringk_batch.rename(
-                columns={
-                    "id_batch": "ID Batch",
-                    "waktu_upload": "Waktu Upload",
-                    "nama_file": "Nama File",
-                    "jumlah_baris": "Jumlah Baris",
-                    "lulus": "Lulus",
-                    "tidak_lulus": "Tidak Lulus",
-                    "zona_margin": "Zona Margin (±1)",
-                }
-            ),
-            width="stretch",
-            hide_index=True,
+        # Pilihan mode sumber data aktif
+        st.markdown("#### Mode Sumber Data Aktif")
+        mode_opsi = ["Gunakan 1 Dataset Saja", "Gabungkan Dataset Terpilih"]
+        idx_mode = 0 if reg["active_mode"] == "single" else 1
+        mode_ui = st.radio(
+            "Sumber data pelatihan SVM",
+            mode_opsi,
+            index=idx_mode,
+            horizontal=True,
+            key="reg_mode_radio",
         )
 
-        # Filter & pencarian
-        st.markdown("#### Pratinjau Data Riwayat")
-        pilihan_batch = ["Semua Batch"] + [
-            f"{r['id_batch']} — {r['nama_file']}" for _, r in ringk_batch.iterrows()
-        ]
-        rf1, rf2, rf3 = st.columns([1.4, 1.1, 0.9])
-        with rf1:
-            batch_terpilih = st.selectbox("Filter batch", pilihan_batch, key="riwayat_filter_batch")
-        with rf2:
-            kata_cari = st.text_input("Cari nama file / prediksi", "", key="riwayat_search")
+        by_id = {d["id"]: d for d in datasets}
+        all_ids = [d["id"] for d in datasets]
 
-        df_r = riwayat.copy()
-        id_batch_aktif = None
-        if batch_terpilih != "Semua Batch":
-            id_batch_aktif = batch_terpilih.split(" — ", 1)[0]
-            df_r = df_r[df_r["id_batch"].astype(str) == id_batch_aktif]
-
-        if kata_cari.strip():
-            q = kata_cari.strip().lower()
-            mask = (
-                df_r["nama_file"].astype(str).str.lower().str.contains(q, na=False)
-                | df_r["prediksi_svm"].astype(str).str.lower().str.contains(q, na=False)
-                | df_r["zona_margin"].astype(str).str.lower().str.contains(q, na=False)
-            )
-            df_r = df_r[mask]
-
-        with rf3:
-            st.markdown("<div style='height: 26px;'></div>", unsafe_allow_html=True)
-            st.download_button(
-                "Unduh Riwayat (CSV)",
-                data=df_r.to_csv(index=False).encode("utf-8"),
-                file_name="riwayat_prediksi_export.csv",
-                mime="text/csv",
-                icon=":material/download:",
-                width="stretch",
-            )
-
-        st.caption(f"Menampilkan **{len(df_r):,}** dari **{len(riwayat):,}** total baris riwayat (pratinjau hingga 200 baris pertama).")
-        st.dataframe(
-            df_r.head(200)[
-                [
-                    "id_batch",
-                    "waktu_upload",
-                    "nama_file",
-                    "nilai_uts",
-                    "nilai_uas",
-                    "tugas_harian",
-                    "persentase_kehadiran",
-                    "prediksi_svm",
-                    "skor_keputusan",
-                    "zona_margin",
-                ]
-            ],
-            width="stretch",
-            hide_index=True,
-            column_config={
-                "nilai_uts": st.column_config.NumberColumn("Nilai UTS", format="%.1f"),
-                "nilai_uas": st.column_config.NumberColumn("Nilai UAS", format="%.1f"),
-                "tugas_harian": st.column_config.NumberColumn("Tugas Harian", format="%.1f"),
-                "persentase_kehadiran": st.column_config.ProgressColumn(
-                    "Kehadiran", min_value=0, max_value=100, format="%d%%"
+        if mode_ui == "Gunakan 1 Dataset Saja":
+            cur_single = reg["active_selection"][0] if reg["active_selection"] else "default"
+            idx_single = all_ids.index(cur_single) if cur_single in all_ids else 0
+            pilih_id = st.selectbox(
+                "Pilih dataset aktif",
+                options=all_ids,
+                index=idx_single,
+                format_func=lambda i: (
+                    f"{by_id[i]['nama_tampilan']}"
+                    if by_id[i].get("is_default")
+                    else f"{by_id[i]['nama_file']} ({by_id[i]['jumlah_baris']:,} data)"
                 ),
-                "skor_keputusan": st.column_config.NumberColumn("Skor f(z)", format="%+.4f"),
-            },
-        )
-
-        # Hapus batch terpilih dengan konfirmasi
-        st.markdown("---")
-        batch_hapus = st.selectbox(
-            "Pilih batch yang ingin dihapus",
-            [f"{r['id_batch']} — {r['nama_file']} ({r['jumlah_baris']} baris)" for _, r in ringk_batch.iterrows()],
-            key="riwayat_del_select",
-        )
-        id_hapus = batch_hapus.split(" — ", 1)[0]
-        konfirmasi_hapus = st.checkbox(
-            f"Saya yakin ingin menghapus permanen batch {id_hapus} dari riwayat_prediksi.csv",
-            value=False,
-            key="chk_confirm_del_batch",
-        )
-        if st.button(
-            "Hapus Batch Terpilih",
-            icon=":material/delete:",
-            disabled=not konfirmasi_hapus,
-            key="btn_delete_batch",
-        ):
-            try:
-                res_del = hapus_batch_riwayat(id_hapus)
-                st.session_state["last_riwayat_msg"] = {
+                key="reg_single_select",
+            )
+            if st.button(
+                "Terapkan Pilihan Dataset",
+                type="primary",
+                icon=":material/check_circle:",
+                key="btn_apply_single",
+            ):
+                atur_dataset_aktif("single", [pilih_id], skip_duplicates=True)
+                st.session_state["mon_flash"] = {
                     "ok": True,
-                    "text": f"Batch `{id_hapus}` berhasil dihapus ({res_del['deleted']} baris). Sisa riwayat: **{res_del['total_sisa']:,} baris**.",
+                    "text": f"Dataset aktif diubah ke **`{by_id[pilih_id]['nama_file']}`** ({by_id[pilih_id]['jumlah_baris']:,} data).",
                 }
+                st.session_state["mon_page"] = 1
+                st.cache_resource.clear()
                 st.rerun()
-            except PermissionError as exc:
-                st.error(str(exc))
+        else:
+            default_multi = reg["active_selection"] if len(reg["active_selection"]) >= 2 else all_ids[:2]
+            pilih_ids = st.multiselect(
+                "Pilih 2 atau lebih dataset untuk digabungkan",
+                options=all_ids,
+                default=[i for i in default_multi if i in all_ids],
+                format_func=lambda i: f"{by_id[i]['nama_file']} ({by_id[i]['jumlah_baris']:,} data)",
+                key="reg_multi_select",
+            )
+            lewati_dup = st.checkbox(
+                "Lewati baris duplikat saat menggabungkan",
+                value=bool(reg.get("skip_duplicates", True)),
+                key="reg_skip_dup",
+            )
+            if st.button(
+                "Terapkan Pilihan Dataset",
+                type="primary",
+                icon=":material/merge:",
+                disabled=len(pilih_ids) < 2,
+                key="btn_apply_merge",
+            ):
+                atur_dataset_aktif("merge", pilih_ids, skip_duplicates=lewati_dup)
+                st.session_state["mon_flash"] = {
+                    "ok": True,
+                    "text": f"Berhasil mengaktifkan gabungan **{len(pilih_ids)} file dataset**.",
+                }
+                st.session_state["mon_page"] = 1
+                st.cache_resource.clear()
+                st.rerun()
+            if len(pilih_ids) < 2:
+                st.caption("Pilih minimal 2 file dataset untuk menggunakan mode gabungan.")
+
+        # Hapus File Dataset (hanya is_default: false)
+        upload_only = [d for d in datasets if not d.get("is_default")]
+        st.markdown("---")
+        st.markdown("#### Hapus File Dataset Tersimpan")
+        if not upload_only:
+            st.caption("Belum ada file upload tambahan. Dataset default (`kelulusan.csv`) dilindungi dan tidak dapat dihapus.")
+        else:
+            del_ids = [d["id"] for d in upload_only]
+            pilih_del = st.selectbox(
+                "Pilih file upload yang akan dihapus",
+                options=del_ids,
+                format_func=lambda i: f"{by_id[i]['nama_file']} ({by_id[i]['jumlah_baris']:,} data)",
+                key="reg_del_file_select",
+            )
+            konf_del = st.checkbox(
+                f"Saya yakin menghapus file {by_id[pilih_del]['nama_file']} secara permanen",
+                value=False,
+                key=f"chk_del_file_{pilih_del}",
+            )
+            if st.button(
+                "Hapus File Terpilih",
+                icon=":material/delete:",
+                disabled=not konf_del,
+                key="btn_del_file",
+            ):
+                try:
+                    res_del = hapus_dataset_upload(pilih_del)
+                    if res_del["deleted"]:
+                        tambahan = (
+                            " Dataset aktif otomatis dikembalikan ke **Dataset Default (`kelulusan.csv`)**."
+                            if res_del["dialihkan_ke_default"]
+                            else ""
+                        )
+                        st.session_state["mon_flash"] = {
+                            "ok": True,
+                            "text": f"File **`{res_del['nama_file']}`** telah dihapus permanen.{tambahan}",
+                        }
+                        st.session_state["mon_page"] = 1
+                        st.cache_resource.clear()
+                        st.rerun()
+                    else:
+                        st.error(res_del["message"])
+                except PermissionError as exc:
+                    st.error(str(exc))
+
+        # Pulihkan Default dari Backup (jika backup tersedia & kelulusan.csv berbeda)
+        bak = info_backup_default()
+        def_entry = by_id.get("default")
+        if bak["ada"] and def_entry and def_entry["jumlah_baris"] != bak["jumlah_baris"]:
+            st.markdown("---")
+            st.markdown("#### Pulihkan Dataset Default dari Backup")
+            st.caption(
+                f"Backup `data/kelulusan_backup_default.csv` tersedia ({bak['jumlah_baris']:,} baris), "
+                f"sedangkan `kelulusan.csv` saat ini berisi {def_entry['jumlah_baris']:,} baris."
+            )
+            konf_bak = st.checkbox(
+                f"Saya yakin memulihkan kelulusan.csv ke backup default ({bak['jumlah_baris']:,} baris)",
+                value=False,
+                key="chk_restore_default_bak",
+            )
+            if st.button(
+                "Pulihkan Default dari Backup",
+                icon=":material/restore_page:",
+                disabled=not konf_bak,
+                key="btn_restore_default_bak",
+            ):
+                try:
+                    res_p = pulihkan_dataset_default()
+                    st.session_state["mon_flash"] = {
+                        "ok": True,
+                        "text": f"`kelulusan.csv` berhasil dipulihkan ke backup default (**{res_p['jumlah_baris']:,} baris**).",
+                    }
+                    st.cache_resource.clear()
+                    st.rerun()
+                except (PermissionError, FileNotFoundError) as exc:
+                    st.error(str(exc))
 
 
 def render(bundle: dict):
@@ -893,91 +716,37 @@ def render(bundle: dict):
         <div class="page-header">
             <div>
                 <h1 class="page-title">Monitoring &amp; Evaluasi Data</h1>
-                <p class="page-subtitle">Evaluasi model SVM pada {total_uji:,} data uji, penelusuran tabel, serta fitur Upload CSV dual-mode.</p>
+                <p class="page-subtitle">Evaluasi model SVM pada {total_uji:,} data uji, penelusuran tabel, serta Upload &amp; Kelola CSV Re-training.</p>
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    # Indikator dataset aktif + tombol Refresh, Batalkan Sesi, & Pulihkan Backup
     banner_cls = "" if bundle["is_default"] else "upload"
+    info_dup = (
+        f" &middot; {bundle['duplikat_dilewati']:,} duplikat dilewati"
+        if bundle.get("duplikat_dilewati", 0) > 0
+        else ""
+    )
     status_teks = (
-        f"<strong>Tersimpan Permanen di kelulusan.csv</strong> &middot; {len(bundle['df']):,} data ({len(bundle['X_train']):,} latih / {total_uji:,} uji)"
-        if bundle["is_default"]
-        else f"<strong>Upload Sesi (Sementara):</strong> {bundle['source_name']} ({len(bundle['df']):,} data &middot; {len(bundle['X_train']):,} latih / {total_uji:,} uji)"
+        f"<strong>Dataset Aktif:</strong> {bundle['source_name']} &middot; "
+        f"{len(bundle['df']):,} data ({len(bundle['X_train']):,} latih / {total_uji:,} uji){info_dup}"
     )
 
-    if bundle["is_default"]:
-        bc1, bc2 = st.columns([4.0, 1.0])
-        with bc1:
-            st.markdown(f'<div class="dataset-banner {banner_cls}">{status_teks}</div>', unsafe_allow_html=True)
-        with bc2:
-            if st.button("Refresh Data", key="btn_refresh_csv", icon=":material/refresh:", width="stretch"):
-                st.cache_resource.clear()
-                st.rerun()
-    else:
-        bc1, bc2, bc3 = st.columns([3.0, 1.0, 1.55])
-        with bc1:
-            st.markdown(f'<div class="dataset-banner {banner_cls}">{status_teks}</div>', unsafe_allow_html=True)
-        with bc2:
-            if st.button("Refresh Data", key="btn_refresh_csv", icon=":material/refresh:", width="stretch"):
-                st.cache_resource.clear()
-                st.rerun()
-        with bc3:
-            if st.button(
-                "Batalkan Perubahan Sesi",
-                key="btn_reset_default",
-                icon=":material/restore:",
-                width="stretch",
-            ):
-                st.session_state["active_upload"] = None
-                st.session_state["applied_upload_hashes"] = set()
-                st.session_state["last_merge_summary"] = None
-                st.session_state["mon_page"] = 1
-                st.rerun()
+    bc1, bc2 = st.columns([4.0, 1.0])
+    with bc1:
+        st.markdown(f'<div class="dataset-banner {banner_cls}">{status_teks}</div>', unsafe_allow_html=True)
+    with bc2:
+        if st.button("Refresh Data", key="btn_refresh_csv", icon=":material/refresh:", width="stretch"):
+            st.cache_resource.clear()
+            st.rerun()
 
-    bak_info = info_backup_default()
-    if bak_info["ada"] and bundle["is_default"] and len(bundle["df"]) != bak_info["jumlah_baris"]:
-        with st.expander(f"Pulihkan kelulusan.csv ke Default ({bak_info['jumlah_baris']:,} data)"):
-            st.caption(
-                f"File cadangan `data/kelulusan_backup_default.csv` tersedia ({bak_info['jumlah_baris']:,} baris). "
-                "Pemulihan akan menimpa isi `data/kelulusan.csv` saat ini dengan kondisi awal."
-            )
-            konf_pulih = st.checkbox(
-                f"Saya yakin memulihkan kelulusan.csv ke backup default ({bak_info['jumlah_baris']:,} data)",
-                value=False,
-                key="chk_confirm_restore",
-            )
-            if st.button(
-                f"Pulihkan kelulusan.csv ke Default ({bak_info['jumlah_baris']:,} data)",
-                icon=":material/restore_page:",
-                disabled=not konf_pulih,
-                key="btn_restore_backup",
-            ):
-                try:
-                    info_p = pulihkan_dataset_default()
-                    st.session_state["last_save_summary"] = {
-                        "jenis": "pulihkan",
-                        "jumlah_akhir": info_p["jumlah_baris"],
-                    }
-                    st.session_state["active_upload"] = None
-                    st.session_state["applied_upload_hashes"] = set()
-                    st.session_state["last_merge_summary"] = None
-                    st.session_state["mon_page"] = 1
-                    st.cache_resource.clear()
-                    st.rerun()
-                except (PermissionError, FileNotFoundError) as exc:
-                    st.error(str(exc))
-
-    tab_mon, tab_up, tab_riw = st.tabs([
+    tab_mon, tab_kelola = st.tabs([
         "Monitoring & Evaluasi",
-        "Upload CSV (Re-training / Batch)",
-        "Riwayat Prediksi Tersimpan",
+        "Upload & Kelola Dataset",
     ])
     with tab_mon:
         _render_tab_monitoring(bundle)
-    with tab_up:
-        _render_tab_upload(bundle)
-    with tab_riw:
-        _render_tab_riwayat()
+    with tab_kelola:
+        _render_tab_kelola(bundle)

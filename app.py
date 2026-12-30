@@ -1,13 +1,12 @@
-import hashlib
 from pathlib import Path
 
 import streamlit as st
 
 from svm_model import (
-    DATA_PATH,
     hitung_skenario_preset,
-    latih_dan_evaluasi,
     latih_dari_dataframe,
+    muat_dataset_aktif,
+    muat_registry,
 )
 from views import monitoring, prediksi, ringkasan
 
@@ -22,36 +21,24 @@ st.markdown(f"<style>{CSS_PATH.read_text(encoding='utf-8')}</style>", unsafe_all
 
 
 @st.cache_resource
-def muat_bundle_default(csv_mtime: float, csv_size: int):
-    bundle = latih_dan_evaluasi()
+def muat_bundle(cache_key: tuple):
+    reg = muat_registry()
+    aktif = muat_dataset_aktif(reg)
+    bundle = latih_dari_dataframe(
+        aktif["df"],
+        source_name=aktif["source_name"],
+        is_default=aktif["is_default"],
+        active_mode=aktif["active_mode"],
+        active_id=aktif["active_id"],
+        duplikat_dilewati=aktif["duplikat_dilewati"],
+    )
     preset = hitung_skenario_preset(bundle["model"])
     return bundle, preset
 
 
-@st.cache_resource
-def muat_bundle_upload(content_hash: str, _df_valid, source_name: str):
-    bundle = latih_dari_dataframe(_df_valid, source_name=source_name)
-    preset = hitung_skenario_preset(bundle["model"])
-    return bundle, preset
-
-
-def _pilih_bundle_aktif():
-    upload_info = st.session_state.get("active_upload")
-    if upload_info is not None:
-        return muat_bundle_upload(
-            upload_info["hash"],
-            upload_info["df"],
-            upload_info["filename"],
-        )
-    csv_stat = DATA_PATH.stat()
-    return muat_bundle_default(csv_stat.st_mtime, csv_stat.st_size)
-
-
-# Helper kecil yang dipakai views/monitoring.py untuk mengaktifkan dataset upload
-if "active_upload" not in st.session_state:
-    st.session_state["active_upload"] = None
-
-bundle, preset = _pilih_bundle_aktif()
+reg_aktif = muat_registry()
+info_aktif = muat_dataset_aktif(reg_aktif)
+bundle, preset = muat_bundle(info_aktif["cache_key"])
 
 if "menu" not in st.session_state:
     st.session_state["menu"] = "Ringkasan"
@@ -95,11 +82,6 @@ with st.sidebar:
             st.rerun()
 
     total_data = len(bundle["df"])
-    status_label = (
-        "Tersimpan di kelulusan.csv"
-        if bundle["is_default"]
-        else f"Sesi: {bundle['source_name']}"
-    )
     dot_cls = "" if bundle["is_default"] else "upload"
     st.markdown(
         f"""
@@ -109,7 +91,7 @@ with st.sidebar:
                     <span class="status-dot {dot_cls}"></span>
                     Portal Dosen
                 </div>
-                <div class="sidebar-status-meta">{status_label}</div>
+                <div class="sidebar-status-meta">{bundle['source_name']}</div>
                 <div class="sidebar-status-meta">Data: {total_data:,} mahasiswa &middot; C = 1.0</div>
             </div>
         </div>

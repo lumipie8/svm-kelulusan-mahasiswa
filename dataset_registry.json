@@ -1,0 +1,34 @@
+{
+  "active_mode": "merge",
+  "active_selection": [
+    "default",
+    "ds_20261229163754_8e4d54"
+  ],
+  "skip_duplicates": true,
+  "datasets": [
+    {
+      "id": "default",
+      "nama_tampilan": "Dataset Default (kelulusan.csv)",
+      "nama_file": "kelulusan.csv",
+      "path": "data/kelulusan.csv",
+      "jumlah_baris": 2500,
+      "jumlah_lulus": 1250,
+      "jumlah_tidak_lulus": 1250,
+      "waktu_upload": "Bawaan sistem",
+      "hash_file": "31ede30168217f5e16011d06b53e8b00",
+      "is_default": true
+    },
+    {
+      "id": "ds_20261229163754_8e4d54",
+      "nama_tampilan": "kelulusan.csv (1,000 data)",
+      "nama_file": "kelulusan.csv",
+      "path": "uploaded_datasets/kelulusan.csv",
+      "jumlah_baris": 1000,
+      "jumlah_lulus": 540,
+      "jumlah_tidak_lulus": 460,
+      "waktu_upload": "2026-12-29 16:37:54",
+      "hash_file": "8e4d54bb4682eaf4296bdbc5ce53de35",
+      "is_default": false
+    }
+  ]
+}
